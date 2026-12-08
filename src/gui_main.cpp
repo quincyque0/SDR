@@ -64,7 +64,7 @@ int main(int argc, char **argv) {
 
     app.Start();
 
-    const ImVec4 clear_color = ImVec4(0.071f, 0.075f, 0.086f, 1.00f); // #121316 Studio Dark
+    const ImVec4 clear_color = sdrviz::col::bg;
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();

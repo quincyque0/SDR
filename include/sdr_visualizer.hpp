@@ -953,10 +953,12 @@ constexpr ImVec4 Hex(uint32_t rgb, float a = 1.f) {
                 (rgb & 255) / 255.f, a);
 }
 namespace col {
-constexpr ImVec4 bg = Hex(0x121316), card = Hex(0x1A1C22),
-                 border = Hex(0x2A2D37), muted = Hex(0x8E929F),
-                 text = Hex(0xF0F2F5), cyan = Hex(0x00E5FF),
-                 amber = Hex(0xFFB300), coral = Hex(0xFF5252),
+constexpr ImVec4 bg = Hex(0x101010), card = Hex(0x191817),
+                 border = Hex(0x41332A), muted = Hex(0xAAA19A),
+                 text = Hex(0xF7F0E8), orange = Hex(0xFF862E),
+                 orangeLight = Hex(0xFFA85F), amber = Hex(0xFFD166),
+                 control = Hex(0x2C2520), hover = Hex(0x51301C),
+                 active = Hex(0x703D1E), coral = Hex(0xFF5252),
                  green = Hex(0x00E676);
 }
 inline ImFont *g_ui = nullptr;
@@ -1006,43 +1008,47 @@ inline void ApplyModernTheme() {
   c[ImGuiCol_Text] = col::text;
   c[ImGuiCol_TextDisabled] = col::muted;
   c[ImGuiCol_WindowBg] = col::card;
-  c[ImGuiCol_ChildBg] = Hex(0x16181D);
-  c[ImGuiCol_PopupBg] = Hex(0x1F2229);
+  c[ImGuiCol_ChildBg] = col::card;
+  c[ImGuiCol_PopupBg] = col::card;
   c[ImGuiCol_Border] = col::border;
   c[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
   c[ImGuiCol_FrameBg] = col::bg;
-  c[ImGuiCol_FrameBgHovered] = Hex(0x20232B);
-  c[ImGuiCol_FrameBgActive] = Hex(0x262A33);
+  c[ImGuiCol_FrameBgHovered] = col::hover;
+  c[ImGuiCol_FrameBgActive] = col::active;
   c[ImGuiCol_TitleBg] = col::card;
   c[ImGuiCol_TitleBgActive] = col::card;
   c[ImGuiCol_TitleBgCollapsed] = col::card;
+  c[ImGuiCol_MenuBarBg] = col::card;
   c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
   c[ImGuiCol_ScrollbarGrab] = col::border;
-  c[ImGuiCol_ScrollbarGrabHovered] = Hex(0x3A3E4B);
-  c[ImGuiCol_ScrollbarGrabActive] = Hex(0x4A4F5E);
-  c[ImGuiCol_CheckMark] = col::cyan;
-  c[ImGuiCol_SliderGrab] = col::cyan;
-  c[ImGuiCol_SliderGrabActive] = Hex(0x7AF1FF);
-  c[ImGuiCol_Button] = Hex(0x232630);
-  c[ImGuiCol_ButtonHovered] = Hex(0x2C303B);
-  c[ImGuiCol_ButtonActive] = Hex(0x353A47);
-  c[ImGuiCol_Header] = Hex(0x20232B);
-  c[ImGuiCol_HeaderHovered] = Hex(0x2A2E39);
-  c[ImGuiCol_HeaderActive] = Hex(0x323744);
+  c[ImGuiCol_ScrollbarGrabHovered] = col::hover;
+  c[ImGuiCol_ScrollbarGrabActive] = col::active;
+  c[ImGuiCol_CheckMark] = col::orange;
+  c[ImGuiCol_SliderGrab] = col::orange;
+  c[ImGuiCol_SliderGrabActive] = col::orangeLight;
+  c[ImGuiCol_Button] = col::control;
+  c[ImGuiCol_ButtonHovered] = col::hover;
+  c[ImGuiCol_ButtonActive] = col::active;
+  c[ImGuiCol_Header] = col::control;
+  c[ImGuiCol_HeaderHovered] = col::hover;
+  c[ImGuiCol_HeaderActive] = col::active;
   c[ImGuiCol_Separator] = col::border;
-  c[ImGuiCol_SeparatorHovered] = col::cyan;
-  c[ImGuiCol_SeparatorActive] = col::cyan;
+  c[ImGuiCol_SeparatorHovered] = col::orange;
+  c[ImGuiCol_SeparatorActive] = col::orangeLight;
   c[ImGuiCol_ResizeGrip] = ImVec4(0, 0, 0, 0);
-  c[ImGuiCol_ResizeGripHovered] = A(col::cyan, .4f);
-  c[ImGuiCol_ResizeGripActive] = A(col::cyan, .7f);
+  c[ImGuiCol_ResizeGripHovered] = A(col::orange, .4f);
+  c[ImGuiCol_ResizeGripActive] = A(col::orange, .7f);
   c[ImGuiCol_Tab] = col::card;
-  c[ImGuiCol_TabHovered] = Hex(0x2A2E39);
-  c[ImGuiCol_TabSelected] = Hex(0x232630);
+  c[ImGuiCol_TabHovered] = col::hover;
+  c[ImGuiCol_TabSelected] = col::active;
+  c[ImGuiCol_TabSelectedOverline] = col::orange;
   c[ImGuiCol_TabDimmed] = col::card;
-  c[ImGuiCol_TabDimmedSelected] = Hex(0x20232B);
-  c[ImGuiCol_DockingPreview] = A(col::cyan, .3f);
+  c[ImGuiCol_TabDimmedSelected] = col::control;
+  c[ImGuiCol_TabDimmedSelectedOverline] = col::hover;
+  c[ImGuiCol_DockingPreview] = A(col::orange, .3f);
   c[ImGuiCol_DockingEmptyBg] = col::bg;
-  c[ImGuiCol_TextSelectedBg] = A(col::cyan, .3f);
+  c[ImGuiCol_TextSelectedBg] = A(col::orange, .3f);
+  c[ImGuiCol_NavCursor] = col::orange;
 
   ImPlotStyle &ps = ImPlot::GetStyle();
   ps.PlotBorderSize = 1.f;
@@ -1062,8 +1068,8 @@ inline void ApplyModernTheme() {
   p[ImPlotCol_AxisGrid] = A(col::border, .7f);
   p[ImPlotCol_AxisTick] = A(col::border, .9f);
   p[ImPlotCol_AxisBg] = ImVec4(0, 0, 0, 0);
-  p[ImPlotCol_AxisBgHovered] = A(col::cyan, .08f);
-  p[ImPlotCol_AxisBgActive] = A(col::cyan, .15f);
+  p[ImPlotCol_AxisBgHovered] = A(col::orange, .08f);
+  p[ImPlotCol_AxisBgActive] = A(col::orange, .15f);
   p[ImPlotCol_Selection] = col::amber;
   p[ImPlotCol_Crosshairs] = A(col::muted, .6f);
 }
@@ -1095,9 +1101,9 @@ inline bool Segmented(const char *const *items, int n, int *cur) {
       ImGui::SameLine();
     bool sel = (*cur == i);
     if (sel) {
-      ImGui::PushStyleColor(ImGuiCol_Button, A(col::cyan, .16f));
-      ImGui::PushStyleColor(ImGuiCol_Text, col::cyan);
-      ImGui::PushStyleColor(ImGuiCol_Border, col::cyan);
+      ImGui::PushStyleColor(ImGuiCol_Button, A(col::orange, .16f));
+      ImGui::PushStyleColor(ImGuiCol_Text, col::orange);
+      ImGui::PushStyleColor(ImGuiCol_Border, col::orange);
       ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
     }
     ImGui::PushID(i);
@@ -1251,7 +1257,7 @@ private:
         ImGui::TextColored(col::muted, "No file loaded");
       }
     } else {
-      ImGui::TextColored(col::cyan, "SIMULATION");
+      ImGui::TextColored(col::orange, "SIMULATION");
       ImGui::SameLine();
       static const char *mNames[] = {"BPSK", "QPSK", "16-QAM", "FM", "OFDM"};
       ImGui::TextColored(col::muted, "%s", mNames[(int)s.mod]);
@@ -1260,13 +1266,16 @@ private:
 
     // transport
     bool play = engine_.playing.load();
-    ImGui::PushStyleColor(ImGuiCol_Button, play ? col::green : Hex(0x232630));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                          play ? Hex(0x33EE8F) : Hex(0x2C303B));
-    ImGui::PushStyleColor(ImGuiCol_Text, play ? Hex(0x07260F) : col::text);
+    if (play) {
+      ImGui::PushStyleColor(ImGuiCol_Button, col::orange);
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col::orangeLight);
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, col::orangeLight);
+      ImGui::PushStyleColor(ImGuiCol_Text, col::bg);
+    }
     if (ImGui::Button(play ? "Pause" : "Play", ImVec2(68, 0)))
       engine_.playing = !play;
-    ImGui::PopStyleColor(3);
+    if (play)
+      ImGui::PopStyleColor(4);
     ImGui::SameLine();
     ImGui::BeginDisabled(play);
     if (ImGui::Button("Step"))
@@ -1333,7 +1342,7 @@ private:
             : s.snrDb > 8.f ? col::amber
                             : col::coral;
       if (i == 3)
-        c = s.dspLoad > .85f ? col::coral : col::cyan;
+        c = s.dspLoad > .85f ? col::coral : col::orange;
       Badge(kl[i], kv[i], c);
       ImGui::SameLine(0, 8);
     }
@@ -1486,7 +1495,7 @@ private:
         ImGui::DragFloat("##cf", &p.centerFreqMhz, 0.01f, 0.1f, 6000.f, "%.3f MHz");
         PopMono();
       } else {
-        ImGui::TextColored(col::cyan, "Generating synthetic modulated signals.");
+        ImGui::TextColored(col::orange, "Generating synthetic modulated signals.");
       }
     }
 
@@ -1585,7 +1594,7 @@ private:
       ImPlot::SetupAxisLimits(ImAxis_Y1, -1.2, 1.2, ImPlotCond_Once);
       ImPlot::SetupLegend(ImPlotLocation_NorthEast);
       const double dt = 1e6 / s.fs;
-      ImPlot::SetNextLineStyle(col::cyan, 1.5f);
+      ImPlot::SetNextLineStyle(col::orange, 1.5f);
       ImPlot::PlotLine("I", s.timeI, kTimeN, dt, 0.0);
       ImPlot::SetNextLineStyle(col::amber, 1.5f);
       ImPlot::PlotLine("Q", s.timeQ, kTimeN, dt, 0.0);
@@ -1597,7 +1606,7 @@ private:
         int i = std::clamp((int)(m.x / dt + .5), 0, kTimeN - 1);
         ImGui::BeginTooltip();
         ImGui::Text("t   = %9.3f us", i * dt);
-        ImGui::TextColored(col::cyan, "I   = %+9.5f", s.timeI[i]);
+        ImGui::TextColored(col::orange, "I   = %+9.5f", s.timeI[i]);
         ImGui::TextColored(col::amber, "Q   = %+9.5f", s.timeQ[i]);
         ImGui::Text("|x| = %9.5f", std::hypot(s.timeI[i], s.timeQ[i]));
         ImGui::Text("ph  = %+8.2f deg",
@@ -1623,9 +1632,9 @@ private:
         ImPlot::SetupLegend(ImPlotLocation_NorthEast);
         const int N = s.fftN;
         const double df = fsMHz / N, xs = x0;
-        ImPlot::SetNextFillStyle(col::cyan, .12f);
+        ImPlot::SetNextFillStyle(col::orange, .12f);
         ImPlot::PlotShaded("##fill", s.psd.data(), N, -200.0, df, xs);
-        ImPlot::SetNextLineStyle(col::cyan, 1.4f);
+        ImPlot::SetNextLineStyle(col::orange, 1.4f);
         ImPlot::PlotLine("PSD", s.psd.data(), N, df, xs);
         if (ui_.peakHold) {
           ImPlot::SetNextLineStyle(A(col::amber, .85f), 1.f);
@@ -1637,7 +1646,7 @@ private:
           ImGui::BeginTooltip();
           ImGui::Text("f    = %12.6f MHz", xs + b * df);
           ImGui::Text("df   = %+10.2f kHz", (xs + b * df - s.cfHz / 1e6) * 1e3);
-          ImGui::TextColored(col::cyan, "PSD  = %+8.2f dBFS", s.psd[b]);
+          ImGui::TextColored(col::orange, "PSD  = %+8.2f dBFS", s.psd[b]);
           ImGui::TextColored(col::amber, "Peak = %+8.2f dBFS", s.peak[b]);
           ImGui::EndTooltip();
         }
@@ -1710,8 +1719,8 @@ private:
         if (cnt <= 0)
           continue;
         ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.2f,
-                                   A(col::cyan, al[b]), -1.f,
-                                   A(col::cyan, al[b]));
+                                   A(col::orange, al[b]), -1.f,
+                                   A(col::orange, al[b]));
         ImPlot::PlotScatter(ids[b], s.constI + o, s.constQ + o, cnt);
       }
       if (s.idealCount) {
@@ -1762,7 +1771,7 @@ private:
       ImPlot::SetNextLineStyle(A(col::muted, .5f), 1.f);
       ImPlot::PlotInfLines("##t0", &zero, 1);
       for (int j = 0; j < s.eyeCount; ++j) {
-        ImPlot::SetNextLineStyle(A(col::cyan, .22f), 1.f);
+        ImPlot::SetNextLineStyle(A(col::orange, .22f), 1.f);
         ImPlot::PlotLine("##eye", xs, &s.eye[j * kMaxEyeLen], L);
       }
       if (ImPlot::IsPlotHovered()) {

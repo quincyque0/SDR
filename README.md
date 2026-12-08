@@ -128,7 +128,7 @@ iio_info -s
 
 ## 6. Запуск CLI утилиты (`main`)
 
-Программа `main` принимает один обязательный аргумент:
+Первый аргумент программы `main` задаёт режим работы:
 * `0` — режим **передачи (TX)**;
 * `1` — режим **приема (RX)**.
 
@@ -137,10 +137,11 @@ iio_info -s
 ### Запуск в режиме передачи (TX):
 
 ```bash
-./build/main 0
+./build/main 0 bpsk
+./build/main 0 qpsk
 ```
 * **Частота передачи:** 800 МГц, усиление: -40 дБ, частота дискретизации: 1 МГц.
-* Генерирует непрерывные пачки сигнала и сохраняет сформированные отсчеты в файл `Txdata.pcm`.
+* По умолчанию `./build/main 0` использует QPSK. Программа генерирует 8192 псевдослучайных бита, преобразует их в комплексные символы и вставляет три нулевых отсчёта после каждого символа. Полученная последовательность повторяется и сохраняется в `Txdata.pcm` в формате CS16 с чередованием I/Q.
 
 ### Запуск в режиме приема (RX):
 
@@ -176,12 +177,12 @@ SDR/
 ├── include/
 │   ├── config.hpp          # AppConfig, constexpr константы
 │   ├── sdr_device.hpp      # DevicePtr (unique_ptr), create/configure
-│   ├── signal_gen.hpp      # ComplexSample, BPSK/QPSK, upsample, convolve
+│   ├── signal_gen.hpp      # ComplexSample, генерация битов, BPSK/QPSK, upsample
 │   └── sdr_stream.hpp      # run_sdr_streams()
 ├── src/
 │   ├── config.cpp
 │   ├── sdr_device.cpp      # SoapySDR::Device C++ API
-│   ├── signal_gen.cpp      # std::vector, std::complex<int16_t>
+│   ├── signal_gen.cpp      # Комплексные символы и упаковка отсчётов в CS16
 │   └── sdr_stream.cpp      # C++ streams, ofstream
 ├── read.py                 # Python визуализация (без изменений)
 ├── visualization.html      # JS визуализация (без изменений)

@@ -9,11 +9,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <vector>
 
 namespace {
 
 std::atomic<bool> g_running{true};
+constexpr size_t kFrameBits = 8192;
+constexpr size_t kSamplesPerSymbol = 4;
 
 void handle_signal(int) {
   g_running = false;
@@ -75,6 +78,11 @@ int run_sdr_streams(SoapySDRDevice *sdr, const AppConfig &config) {
   std::vector<int16_t> tx_buffer(2 * tx_mtu);
   std::vector<int16_t> rx_buffer(2 * rx_mtu);
 
+  std::mt19937 rng(std::random_device{}());
+  const auto bits = generate_bits(kFrameBits, rng);
+  const auto symbols = modulate(bits, config.modulation);
+  const auto waveform = upsample(symbols, kSamplesPerSymbol);
+
   if (SoapySDRDevice_activateStream(sdr, guard.rx, 0, 0, 0) != 0)
     std::printf("activateStream rx fail: %s\n", SoapySDRDevice_lastError());
   if (SoapySDRDevice_activateStream(sdr, guard.tx, 0, 0, 0) != 0)
@@ -126,7 +134,8 @@ int run_sdr_streams(SoapySDRDevice *sdr, const AppConfig &config) {
     }
 
     bool is_burst = true;
-    fill_tx_buffer(tx_buffer.data(), tx_mtu, global_sample_index, is_burst);
+    fill_tx_buffer(tx_buffer.data(), tx_mtu, global_sample_index, is_burst,
+                   waveform);
 
     if (config.mode == 0 && guard.dump && !dump_finished) {
       std::fwrite(tx_buffer.data(), sizeof(int16_t) * 2, tx_mtu, guard.dump);
