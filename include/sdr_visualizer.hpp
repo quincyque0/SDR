@@ -17,7 +17,9 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "implot.h"
+#include "signal_gen.hpp"
 #include <SoapySDR/Device.h>
+#include <SoapySDR/Errors.h>
 #include <SoapySDR/Formats.h>
 
 #include <algorithm>
@@ -47,7 +49,7 @@ constexpr float k2Pi = 6.28318530717959f;
 // ============================================================================
 enum class Mod : int { BPSK = 0, QPSK, QAM16, FM, OFDM };
 enum class FileFmt : int { CF32 = 0, CS16, CU8 };
-enum class SourceMode : int { LiveSdr = 0, File, Sim };
+enum class SourceMode : int { TestTx = 0, LiveSdr, File, Sim };
 
 constexpr int kBlock = 1024; // samples per DSP block
 constexpr int kRing = 32768; // IQ ring (power of two)
@@ -61,15 +63,17 @@ constexpr int kMaxSps = 64;
 constexpr int kMaxEyeLen = 2 * kMaxSps + 1;
 constexpr int kSpan = 8; // pulse-shaping span in symbols
 constexpr int kOfdmN = 64, kOfdmCp = 16;
+constexpr float kTxAmplitude = AMPLITUDE / 32768.0f;
 
 struct Params { // UI -> DSP (copied under mutex)
-  SourceMode sourceMode = SourceMode::File;
-  char sdrUri[128] = "usb:1.11.5";
-  float sdrRxFreqMhz = 750.0f;
-  float sdrSampleRateMsps = 1.0f;
+  SourceMode sourceMode = SourceMode::TestTx;
+  char sdrUri[128] = "auto";
+  float sdrRxFreqMhz = TX_FREQUENCY_HZ / 1e6;
+  float sdrSampleRateMsps = SAMPLE_RATE_HZ / 1e6;
   float sdrGainDb = 30.0f;
 
   Mod mod = Mod::QPSK;
+  Mod txMod = Mod::QPSK;
   bool useFile = true;
   FileFmt fileFmt = FileFmt::CS16;
   float sampleRateMsps = 1.0f;
@@ -100,11 +104,12 @@ struct FileInfo {
 
 struct Snapshot { // DSP -> UI
   uint64_t seq = 0;
-  SourceMode sourceMode = SourceMode::File;
+  SourceMode sourceMode = SourceMode::TestTx;
+  bool hasSamples = false;
   bool sdrActive = false;
   std::string sdrStatus = "Disconnected";
   float fs = 1.0e6f, cfHz = 750.0e6f;
-  int sps = 20, fftN = 4096, eyeLen = 41, eyeCount = 0, constCount = 0,
+  int sps = 20, fftN = 4096, timeCount = 0, eyeLen = 41, eyeCount = 0, constCount = 0,
       idealCount = 0;
   Mod mod = Mod::QPSK;
   float snrDb = NAN, evmPct = 0, dspLoad = 0;
@@ -199,6 +204,17 @@ public:
 
     liveBlk_.assign(kBlock, cf(0));
     sdrRawBuf_.assign(kBlock * 2, 0);
+
+    for (const auto modulation : {Modulation::BPSK, Modulation::QPSK}) {
+      std::mt19937 rng(12345);
+      const auto iq_samples = generate_tx_samples(modulation, rng);
+      std::vector<int16_t> buffer(iq_samples.size() * 2);
+      fill_tx_buffer(buffer.data(), iq_samples.size(), 0, true, iq_samples);
+      auto &reference = txReference_[static_cast<int>(modulation)];
+      reference.resize(iq_samples.size());
+      for (size_t i = 0; i < reference.size(); ++i)
+        reference[i] = cf(buffer[2 * i] / 32768.0f, buffer[2 * i + 1] / 32768.0f);
+    }
   }
   ~Engine() {
     Stop();
@@ -237,13 +253,11 @@ public:
     loadReq_ = true;
   }
   void RequestSdrStart(const std::string &uri, double freqHz, double rateHz, double gainDb) {
-    {
-      std::lock_guard<std::mutex> l(sdrReqMutex_);
-      sdrReqUri_ = uri;
-      sdrReqFreq_ = freqHz;
-      sdrReqRate_ = rateHz;
-      sdrReqGain_ = gainDb;
-    }
+    std::lock_guard<std::mutex> l(pm_);
+    sdrReqUri_ = uri;
+    sdrReqFreq_ = freqHz;
+    sdrReqRate_ = rateHz;
+    sdrReqGain_ = gainDb;
     sdrStartReq_ = true;
   }
   void RequestSdrStop() {
@@ -253,6 +267,9 @@ public:
   FileInfo GetInfo() {
     std::lock_guard<std::mutex> l(im_);
     return info_;
+  }
+  const std::vector<cf> &TxReference(Mod modulation) const {
+    return txReference_[modulation == Mod::BPSK ? 0 : 1];
   }
 
 private:
@@ -265,14 +282,36 @@ private:
       p = params_;
     }
     Reconfigure(p, true);
+    SourceMode sourceMode = p.sourceMode;
+    Mod txMod = p.txMod;
     auto last = clk::now(), lastSnap = last;
     double due = 0, busyAcc = 0;
     while (running_) {
       auto t0 = clk::now();
+      bool startSdr = false;
+      std::string sdrUri;
+      double sdrFreq = 0, sdrRate = 0, sdrGain = 0;
       {
         std::lock_guard<std::mutex> l(pm_);
         p = params_;
+        startSdr = sdrStartReq_ && p.sourceMode == SourceMode::LiveSdr;
+        sdrStartReq_ = false;
+        if (startSdr) {
+          sdrUri = sdrReqUri_;
+          sdrFreq = sdrReqFreq_;
+          sdrRate = sdrReqRate_;
+          sdrGain = sdrReqGain_;
+        }
       }
+      if (p.sourceMode != sourceMode ||
+          (p.sourceMode == SourceMode::TestTx && p.txMod != txMod)) {
+        if (sourceMode == SourceMode::LiveSdr)
+          StopLiveSdr();
+        ResetSignal();
+        due = 0;
+      }
+      sourceMode = p.sourceMode;
+      txMod = p.txMod;
       if (loadReq_.exchange(false)) {
         std::string path;
         FileFmt f;
@@ -282,34 +321,32 @@ private:
           f = pendFmt_;
         }
         OpenFile(path, f);
+        if (sourceMode == SourceMode::File)
+          ResetSignal();
       }
-      if (sdrStartReq_.exchange(false)) {
-        std::string u;
-        double f, r, g;
-        {
-          std::lock_guard<std::mutex> l(sdrReqMutex_);
-          u = sdrReqUri_;
-          f = sdrReqFreq_;
-          r = sdrReqRate_;
-          g = sdrReqGain_;
-        }
-        StartLiveSdr(u, f, r, g);
+      if (startSdr) {
+        StartLiveSdr(sdrUri, sdrFreq, sdrRate, sdrGain);
+        ResetSignal();
       }
-      if (sdrStopReq_.exchange(false)) {
+      if (sdrStopReq_.exchange(false) && sourceMode == SourceMode::LiveSdr) {
         StopLiveSdr();
+        ResetSignal();
       }
       Reconfigure(p, false);
-      const double fs = (p.sourceMode == SourceMode::LiveSdr)
-                            ? (p.sdrSampleRateMsps * 1e6)
-                            : (p.sampleRateMsps * 1e6);
+      const double fs = SampleRate(p);
       double dt = std::chrono::duration<double>(t0 - last).count();
       last = t0;
-      if (seekReq_exchange() && file_.is_open())
+      if (seekReq_exchange() && sourceMode == SourceMode::File && file_.is_open())
         SeekFile(fs, seekSec.load());
-      if (p.sourceMode == SourceMode::LiveSdr && sdrActive_) {
-        ProduceBlock(p);
-      } else {
-        if (stepReq.exchange(0) > 0)
+      const bool step = stepReq.exchange(0) > 0;
+      if (sourceMode == SourceMode::LiveSdr) {
+        if (sdrActive_) {
+          const int count = ReadLiveSdrBlock();
+          if (count > 0 && (playing.load() || step))
+            ProduceBlock(p, count);
+        }
+      } else if (sourceMode != SourceMode::File || (file_.is_open() && fileTotal_ > 0)) {
+        if (step)
           ProduceBlock(p);
         if (playing.load()) {
           due += dt * fs;
@@ -337,10 +374,33 @@ private:
   }
   bool seekReq_exchange() { return seekReq.exchange(false); }
 
+  double SampleRate(const Params &p) const {
+    if (p.sourceMode == SourceMode::TestTx)
+      return SAMPLE_RATE_HZ;
+    if (p.sourceMode == SourceMode::LiveSdr)
+      return sdrActive_ ? sdrRate_ : p.sdrSampleRateMsps * 1e6;
+    return p.sampleRateMsps * 1e6;
+  }
+
+  void ResetSignal() {
+    std::fill(bb_.begin(), bb_.end(), cf{});
+    std::fill(rx_.begin(), rx_.end(), cf{});
+    std::fill(peak_.begin(), peak_.end(), -120.f);
+    std::fill(wfRows_.begin(), wfRows_.end(), -120.f);
+    total_ = lastSym_ = lastWfTotal_ = kRing;
+    simCount_ = 0;
+    wfHead_ = constHead_ = constCount_ = 0;
+    psdInit_ = haveEvm_ = false;
+    symPw_ = 1.f;
+    evm2_ = 0.01f;
+  }
+
   // ---------------- configuration ----------------
   void Reconfigure(const Params &p, bool force) {
-    const float fs = p.sampleRateMsps * 1e6f;
-    int s = std::clamp(
+    const bool txSignal = p.sourceMode == SourceMode::TestTx || p.sourceMode == SourceMode::LiveSdr;
+    const float fs = SampleRate(p);
+    const double symbolRate = SAMPLE_RATE_HZ / TX_SAMPLES_PER_SYMBOL;
+    int s = txSignal ? std::clamp((int)std::lround(fs / symbolRate), 1, kMaxSps) : std::clamp(
         (int)std::lround(fs / std::max(1.f, p.symbolRateKsps * 1e3f)), 2,
         kMaxSps);
     float a = std::clamp(p.alpha, 0.05f, 1.0f);
@@ -349,8 +409,9 @@ private:
       alpha_ = a;
       BuildTaps();
     }
-    if (force || p.mod != mod_) {
-      mod_ = p.mod;
+    const Mod modulation = txSignal ? p.txMod : p.mod;
+    if (force || modulation != mod_) {
+      mod_ = modulation;
       BuildConstellation();
     }
     if (force || p.fftSize != fftN_) {
@@ -436,26 +497,28 @@ private:
     if (SoapySDRDevice_setSampleRate(sdr_, SOAPY_SDR_RX, 0, rateHz) != 0 ||
         SoapySDRDevice_setFrequency(sdr_, SOAPY_SDR_RX, 0, freqHz, nullptr) != 0 ||
         SoapySDRDevice_setGain(sdr_, SOAPY_SDR_RX, 0, gainDb) != 0) {
-      sdrStatus_ = "Error: RF parameters config failed";
       StopLiveSdr();
+      sdrStatus_ = "Error: RF parameters config failed";
       return false;
     }
 
     size_t channels[] = {0};
     rxStream_ = SoapySDRDevice_setupStream(sdr_, SOAPY_SDR_RX, SOAPY_SDR_CS16, channels, 1, nullptr);
     if (!rxStream_) {
-      sdrStatus_ = "Error: setupStream RX failed";
       StopLiveSdr();
+      sdrStatus_ = "Error: setupStream RX failed";
       return false;
     }
 
     if (SoapySDRDevice_activateStream(sdr_, rxStream_, 0, 0, 0) != 0) {
-      sdrStatus_ = "Error: activateStream RX failed";
       StopLiveSdr();
+      sdrStatus_ = "Error: activateStream RX failed";
       return false;
     }
 
-    sdrStatus_ = "Streaming Live RX";
+    sdrRate_ = rateHz;
+    sdrFrequency_ = freqHz;
+    sdrStatus_ = "Waiting for IQ samples";
     sdrActive_ = true;
     return true;
   }
@@ -474,25 +537,26 @@ private:
     sdrStatus_ = "Disconnected";
   }
 
-  void ReadLiveSdrBlock() {
-    if (!sdr_ || !rxStream_) {
-      std::fill(liveBlk_.begin(), liveBlk_.end(), cf(0, 0));
-      return;
-    }
+  int ReadLiveSdrBlock() {
     void *buffs[] = {sdrRawBuf_.data()};
     int flags = 0;
     long long timeNs = 0;
     int sr = SoapySDRDevice_readStream(sdr_, rxStream_, buffs, kBlock, &flags, &timeNs, 100000);
     if (sr > 0) {
+      sdrStatus_ = "Streaming Live RX";
       for (int i = 0; i < sr; ++i) {
         liveBlk_[i] = cf(sdrRawBuf_[2 * i] / 32768.0f, sdrRawBuf_[2 * i + 1] / 32768.0f);
       }
-      for (int i = sr; i < kBlock; ++i) {
-        liveBlk_[i] = cf(0, 0);
-      }
-    } else {
-      std::fill(liveBlk_.begin(), liveBlk_.end(), cf(0, 0));
+    } else if (sr == SOAPY_SDR_TIMEOUT) {
+      sdrStatus_ = "Waiting for IQ samples";
+    } else if (sr == SOAPY_SDR_OVERFLOW) {
+      sdrStatus_ = "RX overflow";
+    } else if (sr < 0) {
+      StopLiveSdr();
+      sdrStatus_ = std::string("RX error: ") + SoapySDR_errToStr(sr);
+      ResetSignal();
     }
+    return sr;
   }
 
   // ---------------- file source ----------------
@@ -648,13 +712,14 @@ private:
     haveEvm_ = true;
   }
 
-  void ProduceBlock(const Params &p) {
-    const bool isLive = (p.sourceMode == SourceMode::LiveSdr) && sdrActive_;
-    const bool fileMode = (p.sourceMode == SourceMode::File) && file_.is_open() && fileTotal_ > 0;
-    const float fs = isLive ? (p.sdrSampleRateMsps * 1e6f) : (p.sampleRateMsps * 1e6f);
-    if (isLive)
-      ReadLiveSdrBlock();
-    else if (fileMode)
+  void ProduceBlock(const Params &p, int count = kBlock) {
+    const bool isLive = p.sourceMode == SourceMode::LiveSdr;
+    const bool fileMode = p.sourceMode == SourceMode::File;
+    const bool testTx = p.sourceMode == SourceMode::TestTx;
+    const bool direct = isLive || fileMode || testTx;
+    const auto &reference = TxReference(p.txMod);
+    const float fs = SampleRate(p);
+    if (fileMode)
       ReadFileBlock(p);
     const float amp = (mod_ == Mod::OFDM) ? 0.25f : 0.5f;
     const float G = powf(10.f, p.gainDb / 20.f) * amp;
@@ -665,23 +730,22 @@ private:
                      : 0.f;
     const float esn0 =
         powf(10.f, (p.ebn0Db + 10.f * log10f((float)bps_)) / 10.f);
-    normGain_ = (isLive || fileMode) ? std::max(1e-6f, sqrtf(symPw_)) : G;
-    fileMode_ = (isLive || fileMode);
+    normGain_ = testTx ? kTxAmplitude
+                     : (direct ? std::max(1e-6f, sqrtf(symPw_)) : G);
 
-    for (int i = 0; i < kBlock; ++i) {
+    for (int i = 0; i < count; ++i) {
       const uint64_t idx = total_;
       cf y, rx, ideal;
       bool inst = false;
       int kind = 0;
       cf xn(0), rotFo(1), rotPn(1), nAvg(0);
-      if (isLive) {
-        y = liveBlk_[i];
+      if (direct) {
+        if (testTx)
+          y = reference[(idx - kRing) % reference.size()];
+        else
+          y = isLive ? liveBlk_[i] : fileBlk_[i];
         rx = y;
-        inst = (idx % (uint64_t)sps_ == 0);
-      } else if (fileMode) {
-        y = fileBlk_[i];
-        rx = y;
-        inst = (idx % (uint64_t)sps_ == 0);
+        inst = ((idx - kRing) % (uint64_t)sps_ == 0);
       } else {
         xn = NextTx(p, fs, inst, ideal, kind);
         cf xs = xn * G;
@@ -715,15 +779,17 @@ private:
       bb_[idx & kRingMask] = y;
       rx_[idx & kRingMask] = rx;
       total_++;
-      if (!fileMode && !isLive)
+      if (!isLive && !fileMode)
         ++simCount_;
       if (inst) {
         lastSym_ = idx;
-        if (fileMode || isLive) {
+        if (testTx) {
+          PushConst(y / normGain_);
+        } else if (fileMode || isLive) {
           symPw_ += 0.02f * (std::norm(y) - symPw_);
           cf t = y / std::max(1e-4f, sqrtf(symPw_));
           PushConst(t);
-          if (!cons_.empty()) {
+          if (fileMode && !cons_.empty()) {
             cf best = cons_[0];
             float bd = 1e9f;
             for (auto &c : cons_) {
@@ -764,30 +830,37 @@ private:
   // ---------------- snapshot ----------------
   void BuildSnapshot(const Params &p, float load) {
     Snapshot &s = work_;
-    const bool isLive = (p.sourceMode == SourceMode::LiveSdr) && sdrActive_;
-    const float fs = isLive ? (p.sdrSampleRateMsps * 1e6f) : (p.sampleRateMsps * 1e6f);
+    const bool isLive = p.sourceMode == SourceMode::LiveSdr;
+    const float fs = SampleRate(p);
     const uint64_t end = total_, m = kRingMask;
     s.sourceMode = p.sourceMode;
+    s.hasSamples = end > kRing;
     s.sdrActive = sdrActive_;
     s.sdrStatus = sdrStatus_;
     s.fs = fs;
-    s.cfHz = isLive ? (p.sdrRxFreqMhz * 1e6f) : (p.centerFreqMhz * 1e6f);
+    s.cfHz = p.centerFreqMhz * 1e6f;
+    if (isLive)
+      s.cfHz = sdrActive_ ? sdrFrequency_ : p.sdrRxFreqMhz * 1e6f;
+    else if (p.sourceMode == SourceMode::TestTx)
+      s.cfHz = TX_FREQUENCY_HZ;
     s.sps = sps_;
     s.fftN = fftN_;
     s.mod = mod_;
     s.dspLoad = load;
-    s.fileMode = fileMode_;
+    s.fileMode = p.sourceMode == SourceMode::File && file_.is_open() && fileTotal_ > 0;
 
     // time domain with rising-edge trigger on I
-    uint64_t start = end - kTimeN;
-    for (uint64_t k = end - 8192; k < end - kTimeN - 1; ++k)
-      if (bb_[k & m].real() < p.triggerLevel &&
-          bb_[(k + 1) & m].real() >= p.triggerLevel) {
+    const float timeGain = p.sourceMode == SourceMode::TestTx ? kTxAmplitude : 1.f;
+    const float trigger = p.triggerLevel * timeGain;
+    s.timeCount = (int)std::min<uint64_t>(kTimeN, end - kRing);
+    uint64_t start = end - s.timeCount;
+    for (uint64_t k = std::max<uint64_t>(kRing, end - 8192); k < start; ++k)
+      if (bb_[k & m].real() < trigger && bb_[(k + 1) & m].real() >= trigger) {
         start = k;
         break;
       }
-    for (int i = 0; i < kTimeN; ++i) {
-      cf v = bb_[(start + i) & m];
+    for (int i = 0; i < s.timeCount; ++i) {
+      cf v = bb_[(start + i) & m] / timeGain;
       s.timeI[i] = v.real();
       s.timeQ[i] = v.imag();
     }
@@ -850,7 +923,7 @@ private:
     s.evmPct = 100.f * sqrtf(std::max(evm2_, 0.f));
     if (s.evmValid)
       s.snrDb = -10.f * log10f(std::max(evm2_, 1e-9f));
-    else if (p.awgn && !fileMode_)
+    else if (p.awgn && p.sourceMode == SourceMode::Sim)
       s.snrDb =
           10.f *
           log10f(powf(10.f, (p.ebn0Db + 10.f * log10f((float)bps_)) / 10.f) /
@@ -861,18 +934,19 @@ private:
     // eye: 2-symbol windows aligned to the last symbol instant
     const int L = 2 * sps_ + 1;
     s.eyeLen = L;
-    s.eyeCount = kEyeTraces;
+    const int availableTraces = (int)std::min<uint64_t>((lastSym_ - kRing) / sps_, kEyeTraces + 1);
+    s.eyeCount = std::max(0, availableTraces - 1);
     const float inv = 1.f / std::max(1e-6f, normGain_);
-    for (int j = 0; j < kEyeTraces; ++j) {
+    for (int j = 0; j < s.eyeCount; ++j) {
       uint64_t st = lastSym_ - (uint64_t)(j + 2) * sps_;
       for (int i = 0; i < L; ++i)
         s.eye[j * kMaxEyeLen + i] = rx_[(st + i) & m].real() * inv;
     }
-    if (fileMode_) {
+    if (s.fileMode) {
       s.posSec = filePos_ / (double)fs;
       s.totalSec = fileTotal_ / (double)fs;
     } else {
-      s.posSec = simCount_ / (double)fs;
+      s.posSec = (isLive ? end - kRing : simCount_) / (double)fs;
       s.totalSec = 0;
     }
     s.seq = ++seq_;
@@ -896,17 +970,18 @@ private:
   std::atomic<uint32_t> infoSeq_{0};
   // rings
   std::vector<cf> bb_, rx_, fftBuf_, fileBlk_, liveBlk_;
+  std::array<std::vector<cf>, 2> txReference_;
+  double sdrRate_ = SAMPLE_RATE_HZ, sdrFrequency_ = TX_FREQUENCY_HZ;
   std::vector<uint8_t> raw_;
   std::vector<int16_t> sdrRawBuf_;
   SoapySDRDevice *sdr_ = nullptr;
   SoapySDRStream *rxStream_ = nullptr;
   bool sdrActive_ = false;
   std::string sdrStatus_ = "Disconnected";
-  std::atomic<bool> sdrStartReq_{false};
+  bool sdrStartReq_ = false;
   std::atomic<bool> sdrStopReq_{false};
   std::string sdrReqUri_;
   double sdrReqFreq_{750e6}, sdrReqRate_{1e6}, sdrReqGain_{30.0};
-  std::mutex sdrReqMutex_;
   uint64_t total_ = 0, simCount_ = 0, lastSym_ = kRing, lastWfTotal_ = 0;
   // config
   Mod mod_ = Mod::QPSK;
@@ -933,7 +1008,7 @@ private:
   int nh_ = 0;
   // metrics / display state
   float evm2_ = 0.01f, symPw_ = 1.f, normGain_ = 0.5f;
-  bool haveEvm_ = false, fileMode_ = false;
+  bool haveEvm_ = false;
   float constI_[kConstN]{}, constQ_[kConstN]{};
   int constHead_ = 0, constCount_ = 0;
   std::vector<float> psd_, peak_, wfRows_;
@@ -1182,10 +1257,12 @@ public:
   }
   void StartLiveSdr() {
     ui_.sourceMode = SourceMode::LiveSdr;
-    engine_.RequestSdrStart(ui_.sdrUri, ui_.sdrRxFreqMhz * 1e6, ui_.sdrSampleRateMsps * 1e6, ui_.sdrGainDb);
+    frozen_ = false;
     engine_.SetParams(ui_);
+    engine_.RequestSdrStart(ui_.sdrUri, ui_.sdrRxFreqMhz * 1e6, ui_.sdrSampleRateMsps * 1e6, ui_.sdrGainDb);
   }
   void StopLiveSdr() {
+    frozen_ = false;
     engine_.RequestSdrStop();
   }
   void Start() { engine_.Start(); }
@@ -1235,8 +1312,10 @@ private:
     ImGui::AlignTextToFramePadding();
 
     // source status
-    if (s.sourceMode == SourceMode::LiveSdr) {
-      if (s.sdrActive) {
+    if (s.sourceMode == SourceMode::TestTx) {
+      ImGui::TextColored(col::orange, "TEST TX | %s", s.mod == Mod::BPSK ? "BPSK" : "QPSK");
+    } else if (s.sourceMode == SourceMode::LiveSdr) {
+      if (s.sdrActive && s.hasSamples) {
         ImGui::TextColored(col::green, "LIVE RX");
         ImGui::SameLine();
         ImGui::TextColored(col::text, "(Pluto SDR)");
@@ -1313,7 +1392,7 @@ private:
     if (s.fileMode)
       FmtTime(tt, sizeof tt, s.totalSec);
     else
-      std::snprintf(tt, sizeof tt, "  LIVE SIM");
+      std::snprintf(tt, sizeof tt, "%s", s.sourceMode == SourceMode::LiveSdr ? "LIVE RX" : "SIM");
     std::snprintf(tm, sizeof tm, "%s / %s", tp, tt);
     PushMono();
     float timeW = ImGui::CalcTextSize(tm).x;
@@ -1402,14 +1481,30 @@ private:
 
     // ---------------- Acquisition Source Selector ----------------
     if (ImGui::CollapsingHeader("Signal Source Mode", ImGuiTreeNodeFlags_DefaultOpen)) {
-      static const char *srcModes[] = {"Live SDR (RX)", "File Player", "Simulation"};
+      static const char *srcModes[] = {"Test TX (BPSK / QPSK)", "Live SDR (RX)",
+                                       "File Player", "Channel Simulation"};
       int curMode = (int)p.sourceMode;
-      if (Segmented(srcModes, 3, &curMode)) {
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      if (ImGui::Combo("##source", &curMode, srcModes, IM_ARRAYSIZE(srcModes))) {
         p.sourceMode = (SourceMode)curMode;
+        frozen_ = false;
       }
       ImGui::Spacing();
 
+      if (p.sourceMode == SourceMode::TestTx || p.sourceMode == SourceMode::LiveSdr) {
+        static const char *txMods[] = {"BPSK", "QPSK"};
+        int modulation = static_cast<int>(p.txMod);
+        Label(p.sourceMode == SourceMode::TestTx ? "TX modulation" : "TX reference modulation");
+        if (Segmented(txMods, IM_ARRAYSIZE(txMods), &modulation)) {
+          p.txMod = static_cast<Mod>(modulation);
+          frozen_ = false;
+        }
+        if (p.sourceMode == SourceMode::LiveSdr)
+          ImGui::Checkbox("Show TX reference", &showTxReference_);
+      }
+
       if (p.sourceMode == SourceMode::LiveSdr) {
+        ImGui::BeginDisabled(snap_.sdrActive);
         Label("Pluto URI");
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputText("##sdr_uri", p.sdrUri, sizeof p.sdrUri);
@@ -1438,6 +1533,7 @@ private:
         PopMono();
 
         SliderRow("RX Gain", &p.sdrGainDb, 0.0f, 73.0f, "%.1f dB");
+        ImGui::EndDisabled();
 
         ImGui::Spacing();
         if (!snap_.sdrActive) {
@@ -1494,7 +1590,7 @@ private:
         PushMono();
         ImGui::DragFloat("##cf", &p.centerFreqMhz, 0.01f, 0.1f, 6000.f, "%.3f MHz");
         PopMono();
-      } else {
+      } else if (p.sourceMode == SourceMode::Sim) {
         ImGui::TextColored(col::orange, "Generating synthetic modulated signals.");
       }
     }
@@ -1576,9 +1672,38 @@ private:
                                        "PAUSED - click plot to resume");
   }
 
+  void RenderTxReference(float height) {
+    constexpr int count = 128;
+    const auto &samples = engine_.TxReference(ui_.txMod);
+    float iValues[count], qValues[count];
+    for (int i = 0; i < count; ++i) {
+      iValues[i] = samples[i].real();
+      qValues[i] = samples[i].imag();
+    }
+    if (ImPlot::BeginPlot("TX Reference (local, unsynchronized)", ImVec2(-1, height))) {
+      ImPlot::SetupAxes("Time (us)", "Amplitude", 0, ImPlotAxisFlags_AutoFit);
+      ImPlot::SetupLegend(ImPlotLocation_NorthEast);
+      const double dt = 1e6 / SAMPLE_RATE_HZ;
+      ImPlot::SetNextLineStyle(col::orange, 1.5f);
+      ImPlot::PlotLine("TX I", iValues, count, dt);
+      ImPlot::SetNextLineStyle(col::amber, 1.5f);
+      ImPlot::PlotLine("TX Q", qValues, count, dt);
+      ImPlot::EndPlot();
+    }
+  }
+
   void RenderPlots() {
     ImGui::Begin("Signal Viewport");
     const Snapshot &s = snap_;
+    const bool live = ui_.sourceMode == SourceMode::LiveSdr;
+    if (live && showTxReference_)
+      RenderTxReference(std::max(130.f, ImGui::GetContentRegionAvail().y * 0.26f));
+    if (s.sourceMode != ui_.sourceMode || !s.hasSamples) {
+      ImGui::TextDisabled("%s", live ? s.sdrStatus.c_str() : "No IQ samples yet");
+      ImGui::End();
+      return;
+    }
+    const bool testTx = s.sourceMode == SourceMode::TestTx;
     const float half =
         (ImGui::GetContentRegionAvail().y - ImGui::GetStyle().ItemSpacing.y) *
         0.5f;
@@ -1588,22 +1713,30 @@ private:
 
     // ---- time domain ----
     PushMono();
-    if (ImPlot::BeginPlot("Time Domain  |  I / Q", ImVec2(-1, half), pf)) {
-      ImPlot::SetupAxes("t (\xC2\xB5s)", "Amplitude", ImPlotAxisFlags_AutoFit,
-                        autoFit_ ? ImPlotAxisFlags_AutoFit : 0);
-      ImPlot::SetupAxisLimits(ImAxis_Y1, -1.2, 1.2, ImPlotCond_Once);
+    const char *timeTitle = testTx ? "Test TX | I / Q" :
+                            (live ? "SDR RX | I / Q" : "Time Domain | I / Q");
+    if (ImPlot::BeginPlot(timeTitle, ImVec2(-1, half), pf)) {
+      ImPlot::SetupAxes("t (\xC2\xB5s)", testTx ? "Normalized amplitude" : "Amplitude",
+                        testTx ? 0 : ImPlotAxisFlags_AutoFit,
+                        !testTx && (autoFit_ || live) ? ImPlotAxisFlags_AutoFit : 0);
+      if (testTx) {
+        ImPlot::SetupAxisLimits(ImAxis_X1, 0, 128, ImPlotCond_Once);
+        ImPlot::SetupAxisLimits(ImAxis_Y1, -1.0, 1.0, ImPlotCond_Always);
+      } else {
+        ImPlot::SetupAxisLimits(ImAxis_Y1, -1.2, 1.2, ImPlotCond_Once);
+      }
       ImPlot::SetupLegend(ImPlotLocation_NorthEast);
       const double dt = 1e6 / s.fs;
       ImPlot::SetNextLineStyle(col::orange, 1.5f);
-      ImPlot::PlotLine("I", s.timeI, kTimeN, dt, 0.0);
+      ImPlot::PlotLine("I", s.timeI, s.timeCount, dt, 0.0);
       ImPlot::SetNextLineStyle(col::amber, 1.5f);
-      ImPlot::PlotLine("Q", s.timeQ, kTimeN, dt, 0.0);
+      ImPlot::PlotLine("Q", s.timeQ, s.timeCount, dt, 0.0);
       double trig = ui_.triggerLevel;
       if (ImPlot::DragLineY(0, &trig, A(col::amber, .7f), 1.f))
         ui_.triggerLevel = (float)std::clamp(trig, -1.0, 1.0);
       if (ImPlot::IsPlotHovered()) {
         ImPlotPoint m = ImPlot::GetPlotMousePos();
-        int i = std::clamp((int)(m.x / dt + .5), 0, kTimeN - 1);
+        int i = std::clamp((int)(m.x / dt + .5), 0, s.timeCount - 1);
         ImGui::BeginTooltip();
         ImGui::Text("t   = %9.3f us", i * dt);
         ImGui::TextColored(col::orange, "I   = %+9.5f", s.timeI[i]);
@@ -1692,6 +1825,11 @@ private:
   void RenderRightPanel() {
     ImGui::Begin("Constellation / Eye");
     const Snapshot &s = snap_;
+    if (s.sourceMode != ui_.sourceMode || !s.hasSamples) {
+      ImGui::TextDisabled("No IQ samples yet");
+      ImGui::End();
+      return;
+    }
     const ImGuiStyle &st = ImGui::GetStyle();
     ImVec2 av = ImGui::GetContentRegionAvail();
     float inner = av.x - 2.f * st.WindowPadding.x - 2.f;
@@ -1711,11 +1849,11 @@ private:
       ImPlot::SetupAxes("I", "Q", af, af);
       ImPlot::SetupAxisLimits(ImAxis_X1, -1.5, 1.5, ImPlotCond_Always);
       ImPlot::SetupAxisLimits(ImAxis_Y1, -1.5, 1.5, ImPlotCond_Always);
-      const int n = s.constCount, nb = 4, per = std::max(1, n / nb);
+      const int n = s.constCount, nb = 4;
       const float al[4] = {0.07f, 0.16f, 0.35f, 0.85f};
       static const char *ids[4] = {"##b0", "##b1", "##b2", "##b3"};
       for (int b = 0; b < nb; ++b) {
-        int o = b * per, cnt = (b == nb - 1) ? n - o : per;
+        int o = b * n / nb, cnt = (b + 1) * n / nb - o;
         if (cnt <= 0)
           continue;
         ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.2f,
@@ -1794,7 +1932,7 @@ private:
   Snapshot snap_;
   FileInfo info_;
   uint32_t infoSeq_ = 0;
-  bool frozen_ = false, autoFit_ = false, bandDirty_ = true;
+  bool frozen_ = false, autoFit_ = false, bandDirty_ = true, showTxReference_ = true;
   float lastFs_ = 0, lastCf_ = 0;
   char path_[512] = "capture.cf32";
 };

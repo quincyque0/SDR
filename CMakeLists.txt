@@ -71,6 +71,7 @@ if(BUILD_GUI)
 
     set(GUI_SOURCES
         src/gui_main.cpp
+        src/signal_gen.cpp
         ${IMGUI_SOURCES}
         ${IMPLOT_SOURCES}
     )

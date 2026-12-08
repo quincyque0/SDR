@@ -55,26 +55,52 @@ std::vector<ComplexSample> upsample(const std::vector<ComplexSample> &symbols,
     return samples;
 }
 
+std::vector<ComplexSample> convolve(const std::vector<ComplexSample> &samples,
+                                    const std::vector<float> &pulse) {
+    if (samples.empty() || pulse.empty()) {
+        return {};
+    }
+
+    std::vector<ComplexSample> result(samples.size() + pulse.size() - 1);
+    for (size_t i = 0; i < samples.size(); i++) {
+        for (size_t j = 0; j < pulse.size(); j++) {
+            result[i + j] += samples[i] * pulse[j];
+        }
+    }
+    return result;
+}
+
+std::vector<ComplexSample> generate_tx_samples(Modulation modulation,
+                                               std::mt19937 &rng) {
+    const auto bits = generate_bits(8192, rng);
+    const auto symbols = modulate(bits, modulation);
+    const auto samples = upsample(symbols, TX_SAMPLES_PER_SYMBOL);
+    const std::vector<float> pulse(TX_SAMPLES_PER_SYMBOL, 1.0f);
+    auto iq_samples = convolve(samples, pulse);
+    iq_samples.resize(samples.size());
+    return iq_samples;
+}
+
 void fill_tx_buffer(int16_t *tx_buffer, size_t tx_mtu,
                     size_t global_sample_index, bool is_burst,
-                    const std::vector<ComplexSample> &waveform) {
-    if (!is_burst || waveform.empty()) {
+                    const std::vector<ComplexSample> &iq_samples) {
+    if (!is_burst || iq_samples.empty()) {
         for (size_t n = 0; n < 2 * tx_mtu; n++) {
             tx_buffer[n] = 0;
         }
         return;
     }
 
-    size_t pos = global_sample_index % waveform.size();
+    size_t pos = global_sample_index % iq_samples.size();
     for (size_t n = 0; n < tx_mtu; n++) {
-        float i_val = waveform[pos].real() * AMPLITUDE;
-        float q_val = waveform[pos].imag() * AMPLITUDE;
+        float i_val = iq_samples[pos].real() * AMPLITUDE;
+        float q_val = iq_samples[pos].imag() * AMPLITUDE;
 
         tx_buffer[2 * n] = (int16_t)std::lround(i_val);
         tx_buffer[2 * n + 1] = (int16_t)std::lround(q_val);
 
         pos++;
-        if (pos >= waveform.size()) {
+        if (pos >= iq_samples.size()) {
             pos = 0;
         }
     }

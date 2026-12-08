@@ -53,13 +53,8 @@ int main(int argc, char **argv) {
     app.LoadFonts(io);
     app.Init();
 
-    // Auto-load PCM file if available or passed via command line
     if (argc > 1) {
         app.OpenFile(argv[1], sdrviz::FileFmt::CS16);
-    } else if (sdrviz::FileExists("Rxdata.pcm")) {
-        app.OpenFile("Rxdata.pcm", sdrviz::FileFmt::CS16);
-    } else if (sdrviz::FileExists("../Rxdata.pcm")) {
-        app.OpenFile("../Rxdata.pcm", sdrviz::FileFmt::CS16);
     }
 
     app.Start();

@@ -4,6 +4,8 @@
 #include <string>
 
 constexpr int AMPLITUDE = 2000;
+constexpr double SAMPLE_RATE_HZ = 1e6;
+constexpr double TX_FREQUENCY_HZ = 800e6;
 constexpr int BURST_LENGTH_BUFFERS = 10;
 constexpr int GAP_LENGTH_BUFFERS = 10;
 constexpr int TOTAL_CYCLE_BUFFERS = BURST_LENGTH_BUFFERS + GAP_LENGTH_BUFFERS;
